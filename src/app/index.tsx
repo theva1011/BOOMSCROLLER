@@ -1,8 +1,14 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { WebView } from 'react-native-webview';
-import { TOPICS, useBlockedTopics } from '../lib/BlockedTopics';
+import { WebView as RNWebView, WebViewProps } from 'react-native-webview';
+
+// Workaround for a type mismatch between react-native-webview and the React types
+const WebView = RNWebView as unknown as React.ComponentType<
+  WebViewProps & { ref?: React.Ref<any> }
+>;
+
+import { TOPICS, useBlockedTopics } from '@/lib/BlockedTopics';
 
 // Static script: reads window.__bsKeywords, which the app fills in.
 const hidingScript = String.raw`
@@ -43,7 +49,6 @@ const hidingScript = String.raw`
   window.__bsUpdate = function (words) {
     window.__bsKeywords = words;
     rebuild();
-    // un-hide everything, then re-check with the new rules
     document.querySelectorAll('[data-bs-checked]').forEach(p => {
       p.removeAttribute('data-bs-checked');
       p.style.display = '';
@@ -64,7 +69,7 @@ true;
 `;
 
 export default function HomeScreen() {
-  const webRef = useRef<WebView>(null);
+  const webRef = useRef<any>(null);
   const { blocked, loaded } = useBlockedTopics();
 
   // Turn topic names into one flat list of keywords
