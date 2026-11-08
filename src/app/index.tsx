@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -6,7 +6,7 @@ import {
   WebViewMessageEvent,
   WebViewProps,
 } from 'react-native-webview';
-import { TOPICS, useBlockedTopics } from '@/lib/BlockedTopics';
+import { useBlockedTopics } from '@/lib/BlockedTopics';
 
 // Workaround for a type mismatch between react-native-webview and the React types
 const WebView = RNWebView as unknown as React.ComponentType<
@@ -20,77 +20,63 @@ const hidingScript = String.raw`
 (function () {
   if (window.__bsInstalled) return;
   window.__bsInstalled = true;
-  window.__bsKeywords = window.__bsKeywords || [];
   window.__bsAI = !!window.__bsAI;
 
-  let regex = null;
-  let hideReels = false;
-
-  function rebuild() {
-    const words = window.__bsKeywords;
-    hideReels = words.includes('__reels__');
-    const plain = words
-      .filter(w => w !== '__reels__')
-      .map(w => w.replace(/[.*+?^()|[\]\\{}$]/g, '\\$&'));
-    regex = plain.length
-      ? new RegExp('(^|\\W)(' + plain.join('|') + ')(\\W|$)', 'i')
-      : null;
+  function hashText(s) {
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return 't' + (h >>> 0).toString(36);
   }
 
+  // Use the post/reel id from its link; fall back to a hash of its text (e.g. ads)
   function postId(post) {
-    const a = post.querySelector('a[href*="/reel/"]');
-    if (!a) return null;
-    const m = (a.getAttribute('href') || '').match(/\/reel\/([^/?]+)/);
-    return m ? m[1] : null;
-  }
-
-  function shouldHide(post) {
-    if (regex && regex.test(post.innerText || '')) return true;
-    if (hideReels && post.querySelector('a[href*="/reel/"]')) return true;
-    return false;
+    const a = post.querySelector('a[href*="/reel/"], a[href*="/p/"]');
+    if (a) {
+      const m = (a.getAttribute('href') || '').match(/\/(?:reel|p)\/([^/?]+)/);
+      if (m) return m[1];
+    }
+    return hashText((post.innerText || '').slice(0, 300));
   }
 
   function scan() {
+    if (!window.__bsAI) return;
     if (window.location.pathname !== '/') return;
+
     document.querySelectorAll('article:not([data-bs-checked])').forEach(post => {
+      const text = (post.innerText || '').trim();
+      if (text.length < 5) return; // content not loaded yet, check again later
       post.setAttribute('data-bs-checked', '1');
 
-      if (shouldHide(post)) {
-        post.style.display = 'none';
-        return;
-      }
+      const id = postId(post);
+      post.setAttribute('data-bs-id', id);
+      post.style.filter = 'blur(24px)'; // blurred until the AI decides
 
-      // AI check for reels: blur until the verdict arrives
-      if (window.__bsAI) {
-        const id = postId(post);
-        if (id) {
-          post.setAttribute('data-bs-id', id);
-          post.style.filter = 'blur(24px)';
-          window.ReactNativeWebView.postMessage(JSON.stringify({
-            type: 'classify',
-            id: id,
-            text: (post.innerText || '').slice(0, 600)
-          }));
-        }
-      }
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'classify',
+        id: id,
+        text: text.slice(0, 600)
+      }));
+
+      // safety net: never leave a post blurred forever
+      setTimeout(function () {
+        if (post.style.display !== 'none') post.style.filter = '';
+      }, 10000);
     });
   }
 
   // Called by the app with the AI's decision
   window.__bsVerdict = function (blockIds, allIds) {
     allIds.forEach(id => {
-      const el = document.querySelector('[data-bs-id="' + id + '"]');
-      if (!el) return;
-      if (blockIds.includes(id)) el.style.display = 'none';
-      else el.style.filter = '';
+      document.querySelectorAll('[data-bs-id="' + id + '"]').forEach(el => {
+        if (blockIds.includes(id)) el.style.display = 'none';
+        else el.style.filter = '';
+      });
     });
   };
 
   // Called by the app when the user changes topics
-  window.__bsUpdate = function (words, ai) {
-    window.__bsKeywords = words;
+  window.__bsUpdate = function (ai) {
     window.__bsAI = !!ai;
-    rebuild();
     document.querySelectorAll('[data-bs-checked]').forEach(p => {
       p.removeAttribute('data-bs-checked');
       p.removeAttribute('data-bs-id');
@@ -106,7 +92,6 @@ const hidingScript = String.raw`
     timer = setTimeout(scan, 150);
   }).observe(document.body, { childList: true, subtree: true });
 
-  rebuild();
   scan();
 })();
 true;
@@ -116,19 +101,15 @@ export default function HomeScreen() {
   const webRef = useRef<any>(null);
   const { blocked, loaded } = useBlockedTopics();
 
-  const keywords = useMemo(
-    () => blocked.flatMap(topic => TOPICS[topic] ?? []),
-    [blocked]
-  );
+  const aiOn = blocked.length > 0;
+  const blockedKey = blocked.join('|');
 
-  // Topics the AI judges (the plain "Reels" switch is handled by keywords)
-  const aiTopics = useMemo(() => blocked.filter(t => t !== 'Reels'), [blocked]);
-  const aiOn = aiTopics.length > 0;
+  // Always-current copy of the topics for use inside async callbacks
+  const topicsRef = useRef<string[]>([]);
+  topicsRef.current = blocked;
 
-  const aiTopicsRef = useRef<string[]>([]);
-  aiTopicsRef.current = aiTopics;
-
-  const cache = useRef(new Map<string, boolean>()); // reel id -> blocked?
+  const generation = useRef(0); // bumps whenever topics change
+  const cache = useRef(new Map<string, boolean>()); // post id -> blocked?
   const queue = useRef<{ id: string; text: string }[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -145,19 +126,30 @@ export default function HomeScreen() {
     if (queue.current.length) timer.current = setTimeout(flush, 400);
     if (!items.length) return;
 
+    const gen = generation.current;
+    const controller = new AbortController();
+    const abort = setTimeout(() => controller.abort(), 15000);
+
     try {
       const res = await fetch(`${SERVER_URL}/classify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topics: aiTopicsRef.current, items }),
+        body: JSON.stringify({ topics: topicsRef.current, items }),
+        signal: controller.signal,
       });
       const data = await res.json();
       const block: string[] = data.block ?? [];
-      items.forEach(i => cache.current.set(i.id, block.includes(i.id)));
+      if (gen === generation.current) {
+        items.forEach(i => cache.current.set(i.id, block.includes(i.id)));
+      }
     } catch {
-      // Network/server problem: show the reels, and don't cache so we retry later
+      // Network/server problem: show the posts, and don't cache so we retry later
+    } finally {
+      clearTimeout(abort);
     }
-    sendVerdict(items.map(i => i.id));
+
+    // If topics changed meanwhile, the page was reset and will re-send these
+    if (gen === generation.current) sendVerdict(items.map(i => i.id));
   }
 
   function onMessage(e: WebViewMessageEvent) {
@@ -181,12 +173,13 @@ export default function HomeScreen() {
 
   // Topics changed: old verdicts are no longer valid, so start fresh
   useEffect(() => {
+    generation.current += 1;
     cache.current.clear();
     queue.current = [];
     webRef.current?.injectJavaScript(
-      `window.__bsUpdate && window.__bsUpdate(${JSON.stringify(keywords)}, ${aiOn}); true;`
+      `window.__bsUpdate && window.__bsUpdate(${aiOn}); true;`
     );
-  }, [keywords, aiOn]);
+  }, [blockedKey, aiOn]);
 
   if (!loaded) return null;
 
@@ -199,7 +192,7 @@ export default function HomeScreen() {
         javaScriptEnabled
         domStorageEnabled
         onMessage={onMessage}
-        injectedJavaScriptBeforeContentLoaded={`window.__bsKeywords = ${JSON.stringify(keywords)}; window.__bsAI = ${aiOn}; true;`}
+        injectedJavaScriptBeforeContentLoaded={`window.__bsAI = ${aiOn}; true;`}
         injectedJavaScript={hidingScript}
       />
     </SafeAreaView>

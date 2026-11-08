@@ -1,15 +1,9 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// Topics the user can pick, and the words that hide a post.
-// '__reels__' is a special flag that hides reels by their link.
-export const TOPICS: Record<string, string[]> = {
-  Sponsored: ['sponsored', 'paid partnership'],
-  Reels: ['__reels__'],
-  Politics: ['politics', 'election', 'campaign'],
-  Cricket: ['cricket', 'ipl', 't20'],
-  Gossip: ['gossip', 'drama', 'exposed'],
-};
+// Topics the user can pick. The AI decides which posts belong to each one,
+// so these are just plain names. Add a new name here to add a new topic.
+export const TOPIC_LIST: string[] = ['Sponsored', 'Politics', 'Cricket', 'Gossip'];
 
 const KEY = 'blockedTopics';
 
@@ -33,7 +27,11 @@ export function BlockedTopicsProvider({ children }: { children: React.ReactNode 
   useEffect(() => {
     AsyncStorage.getItem(KEY)
       .then(value => {
-        if (value) setBlockedState(JSON.parse(value));
+        if (value) {
+          const saved: string[] = JSON.parse(value);
+          // ignore topics from older versions that no longer exist
+          setBlockedState(saved.filter(t => TOPIC_LIST.includes(t)));
+        }
       })
       .catch(() => {})
       .finally(() => setLoaded(true));

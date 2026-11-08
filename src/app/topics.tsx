@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { TOPICS, useBlockedTopics } from '@/lib/BlockedTopics';
+import { TOPIC_LIST, useBlockedTopics } from '@/lib/BlockedTopics';
 
 export default function TopicsScreen() {
   const { blocked, setBlocked } = useBlockedTopics();
@@ -17,7 +17,7 @@ export default function TopicsScreen() {
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.list}>
         <Text style={styles.title}>Topics to block</Text>
-        {Object.keys(TOPICS).map(topic => {
+        {TOPIC_LIST.map(topic => {
           const isBlocked = blocked.includes(topic);
           return (
             <Pressable
