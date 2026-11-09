@@ -60,7 +60,7 @@ const hidingScript = String.raw`
       // safety net: never leave a post blurred forever
       setTimeout(function () {
         if (post.style.display !== 'none') post.style.filter = '';
-      }, 10000);
+      }, 30000);
     });
   }
 
@@ -122,15 +122,16 @@ export default function HomeScreen() {
 
   async function flush() {
     timer.current = null;
-    const items = queue.current.splice(0, 10);
-    if (queue.current.length) timer.current = setTimeout(flush, 400);
+    const items = queue.current.splice(0, 20);
+    if (queue.current.length) timer.current = setTimeout(flush, 1500);
     if (!items.length) return;
 
     const gen = generation.current;
     const controller = new AbortController();
-    const abort = setTimeout(() => controller.abort(), 15000);
+    const abort = setTimeout(() => controller.abort(), 45000);
 
     try {
+      console.log('sending', items.length, 'posts to', SERVER_URL);
       const res = await fetch(`${SERVER_URL}/classify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -139,11 +140,14 @@ export default function HomeScreen() {
       });
       const data = await res.json();
       const block: string[] = data.block ?? [];
+      const failed: string[] = data.failed ?? [];
       if (gen === generation.current) {
-        items.forEach(i => cache.current.set(i.id, block.includes(i.id)));
+        items.forEach(i => {
+          if (!failed.includes(i.id)) cache.current.set(i.id, block.includes(i.id));
+        });
       }
-    } catch {
-      // Network/server problem: show the posts, and don't cache so we retry later
+    } catch (err) {
+      console.log('classify request failed:', String(err));
     } finally {
       clearTimeout(abort);
     }
@@ -160,6 +164,7 @@ export default function HomeScreen() {
       return;
     }
     if (msg?.type !== 'classify' || !msg.id) return;
+    console.log('post received from page:', msg.id);
 
     if (cache.current.has(msg.id)) {
       sendVerdict([msg.id]); // already judged, no API call needed
@@ -168,7 +173,7 @@ export default function HomeScreen() {
     if (queue.current.some(q => q.id === msg.id)) return;
 
     queue.current.push({ id: msg.id, text: String(msg.text ?? '') });
-    if (!timer.current) timer.current = setTimeout(flush, 400);
+    if (!timer.current) timer.current = setTimeout(flush, 1500);
   }
 
   // Topics changed: old verdicts are no longer valid, so start fresh
