@@ -14,7 +14,7 @@ const WebView = RNWebView as unknown as React.ComponentType<
 >;
 
 // Your computer's address while developing
-const SERVER_URL = 'http://172.20.10.3:3000';
+const SERVER_URL = 'http://172.20.10.2:3000';
 
 const hidingScript = String.raw`
 (function () {
